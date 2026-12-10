@@ -17,7 +17,7 @@ const protect = async (req, res, next) => {
       return res.status(401).json({ success: false, message: 'User no longer exists' });
     }
 
-    req.user = user; 
+    req.user = user;
     next();
   } catch (err) {
     return res
