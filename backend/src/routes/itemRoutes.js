@@ -6,7 +6,7 @@ const {
 
 const router = express.Router();
 
-router.use(protect);
+router.use(protect); 
 
 router.route('/').get(getItems).post(createItem);
 router.get('/summary', getSummary);

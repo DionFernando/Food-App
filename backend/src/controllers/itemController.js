@@ -1,122 +1,110 @@
 const PantryItem = require('../models/PantryItem');
 
-const EDITABLE_FIELDS = ['name', 'category', 'quantity', 'unit', 'location', 'expiryDate', 'notes'];
-const DAY_MS = 24 * 60 * 60 * 1000;
 const EXPIRING_SOON_DAYS = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-const pickFields = (body) => {
-  const data = {};
-  EDITABLE_FIELDS.forEach((f) => {
-    if (body[f] !== undefined) data[f] = body[f];
-  });
-  return data;
-};
+const toDateString = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-const handleError = (err, res, next) => {
-  if (err.name === 'ValidationError') {
-    const message = Object.values(err.errors).map((e) => e.message).join(', ');
-    return res.status(400).json({ success: false, message });
-  }
-  if (err.name === 'CastError') {
-    return res.status(400).json({ success: false, message: `Invalid value for ${err.path}` });
-  }
-  next(err);
-};
+const badRequest = (res, errors) =>
+  res.status(400).json({ success: false, message: errors.join(', ') });
 
-const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const notFound = (res) => res.status(404).json({ success: false, message: 'Item not found' });
 
 exports.getItems = async (req, res, next) => {
   try {
-    const filter = { user: req.user._id };
     const { search, category, location } = req.query;
-
-    if (search) filter.name = { $regex: escapeRegex(search), $options: 'i' };
-    if (category) filter.category = category;
-    if (location) filter.location = location;
-
-    const items = await PantryItem.find(filter).sort({ expiryDate: 1 }); 
-    res.json({ success: true, count: items.length, items: items.map((i) => i.toApi()) });
+    const rows = await PantryItem.findAll(req.user.id, { search, category, location });
+    res.json({ success: true, count: rows.length, items: rows.map(PantryItem.toApi) });
   } catch (err) {
-    handleError(err, res, next);
+    next(err);
   }
 };
 
 exports.getSummary = async (req, res, next) => {
   try {
-    const items = await PantryItem.find({ user: req.user._id });
-    const now = Date.now();
-    const soonLimit = now + EXPIRING_SOON_DAYS * DAY_MS;
+    const rows = await PantryItem.findAll(req.user.id);
+    const today = toDateString(new Date());
+    const soonLimit = toDateString(new Date(Date.now() + EXPIRING_SOON_DAYS * DAY_MS));
 
-    const summary = { total: items.length, expired: 0, expiringSoon: 0, fresh: 0, byCategory: {} };
-    items.forEach((i) => {
-      const t = new Date(i.expiryDate).getTime();
-      if (t < now) summary.expired++;
-      else if (t <= soonLimit) summary.expiringSoon++;
+    const summary = { total: rows.length, expired: 0, expiringSoon: 0, fresh: 0, byCategory: {} };
+    rows.forEach((r) => {
+      if (r.expiry_date < today) summary.expired++;
+      else if (r.expiry_date <= soonLimit) summary.expiringSoon++;
       else summary.fresh++;
-      summary.byCategory[i.category] = (summary.byCategory[i.category] || 0) + 1;
+      summary.byCategory[r.category] = (summary.byCategory[r.category] || 0) + 1;
     });
 
     res.json({ success: true, summary });
   } catch (err) {
-    handleError(err, res, next);
+    next(err);
   }
 };
 
 exports.getItem = async (req, res, next) => {
   try {
-    const item = await PantryItem.findOne({ user: req.user._id, clientId: req.params.id });
-    if (!item) return res.status(404).json({ success: false, message: 'Item not found' });
-    res.json({ success: true, item: item.toApi() });
+    const row = await PantryItem.findOne(req.user.id, req.params.id);
+    if (!row) return notFound(res);
+    res.json({ success: true, item: PantryItem.toApi(row) });
   } catch (err) {
-    handleError(err, res, next);
+    next(err);
   }
 };
 
 exports.createItem = async (req, res, next) => {
   try {
-    const clientId = req.body.id;
-    if (!clientId) {
+    const clientId = req.body && req.body.id ? String(req.body.id) : '';
+    if (!clientId || clientId.length > 64) {
       return res.status(400).json({ success: false, message: 'Item id (UUID) is required' });
     }
 
-    const existing = await PantryItem.findOne({ user: req.user._id, clientId });
-    if (existing) return res.status(200).json({ success: true, item: existing.toApi() });
+    const existing = await PantryItem.findOne(req.user.id, clientId);
+    if (existing) return res.status(200).json({ success: true, item: PantryItem.toApi(existing) });
 
-    const item = await PantryItem.create({ ...pickFields(req.body), clientId, user: req.user._id });
-    res.status(201).json({ success: true, item: item.toApi() });
+    const { errors, data } = PantryItem.validate(req.body);
+    if (errors.length) return badRequest(res, errors);
+
+    const row = await PantryItem.create(req.user.id, clientId, data);
+    res.status(201).json({ success: true, item: PantryItem.toApi(row) });
   } catch (err) {
-    handleError(err, res, next);
+    if (err.code === 'ER_DUP_ENTRY') {
+      const row = await PantryItem.findOne(req.user.id, String(req.body.id));
+      if (row) return res.status(200).json({ success: true, item: PantryItem.toApi(row) });
+    }
+    next(err);
   }
 };
 
 exports.updateItem = async (req, res, next) => {
   try {
-    const item = await PantryItem.findOne({ user: req.user._id, clientId: req.params.id });
-    if (!item) return res.status(404).json({ success: false, message: 'Item not found' });
+    const row = await PantryItem.findOne(req.user.id, req.params.id);
+    if (!row) return notFound(res);
 
-    const { lastSyncedAt } = req.body;
-    if (lastSyncedAt && new Date(item.updatedAt) > new Date(lastSyncedAt)) {
+    const { lastSyncedAt } = req.body || {};
+    if (lastSyncedAt && new Date(row.updated_at) > new Date(lastSyncedAt)) {
       return res.status(409).json({
         success: false,
         message: 'This item was changed on another device',
-        serverItem: item.toApi(),
+        serverItem: PantryItem.toApi(row),
       });
     }
 
-    Object.assign(item, pickFields(req.body));
-    await item.save(); 
-    res.json({ success: true, item: item.toApi() });
+    const { errors, data } = PantryItem.validate(req.body, { partial: true });
+    if (errors.length) return badRequest(res, errors);
+
+    const updated = await PantryItem.update(req.user.id, req.params.id, data);
+    res.json({ success: true, item: PantryItem.toApi(updated) });
   } catch (err) {
-    handleError(err, res, next);
+    next(err);
   }
 };
 
 exports.deleteItem = async (req, res, next) => {
   try {
-    const item = await PantryItem.findOneAndDelete({ user: req.user._id, clientId: req.params.id });
-    if (!item) return res.status(404).json({ success: false, message: 'Item not found' });
+    const deleted = await PantryItem.remove(req.user.id, req.params.id);
+    if (!deleted) return notFound(res);
     res.json({ success: true, message: 'Item deleted', id: req.params.id });
   } catch (err) {
-    handleError(err, res, next);
+    next(err);
   }
 };

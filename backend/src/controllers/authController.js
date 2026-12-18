@@ -1,27 +1,20 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 
+
 const generateToken = (id) =>
   jwt.sign({ id }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
-const userResponse = (user) => ({
-  id: user._id,
-  name: user.name,
-  email: user.email,
-});
-
 exports.register = async (req, res, next) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body || {};
 
-    if (!name || !email || !password) {
-      return res
-        .status(400)
-        .json({ success: false, message: 'Name, email and password are required' });
+    const errors = User.validate({ name, email, password });
+    if (errors.length) {
+      return res.status(400).json({ success: false, message: errors.join(', ') });
     }
 
-    const exists = await User.findOne({ email: email.toLowerCase() });
-    if (exists) {
+    if (await User.findByEmail(email)) {
       return res
         .status(409)
         .json({ success: false, message: 'An account with this email already exists' });
@@ -30,13 +23,14 @@ exports.register = async (req, res, next) => {
     const user = await User.create({ name, email, password });
     res.status(201).json({
       success: true,
-      token: generateToken(user._id),
-      user: userResponse(user),
+      token: generateToken(user.id),
+      user: User.toApi(user),
     });
   } catch (err) {
-    if (err.name === 'ValidationError') {
-      const message = Object.values(err.errors).map((e) => e.message).join(', ');
-      return res.status(400).json({ success: false, message });
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res
+        .status(409)
+        .json({ success: false, message: 'An account with this email already exists' });
     }
     next(err);
   }
@@ -44,7 +38,7 @@ exports.register = async (req, res, next) => {
 
 exports.login = async (req, res, next) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
     if (!email || !password) {
       return res
@@ -52,16 +46,16 @@ exports.login = async (req, res, next) => {
         .json({ success: false, message: 'Email and password are required' });
     }
 
-    const user = await User.findOne({ email: email.toLowerCase() }).select('+password');
+    const user = await User.findByEmail(email);
 
-    if (!user || !(await user.matchPassword(password))) {
+    if (!user || !(await User.matchPassword(password, user.password))) {
       return res.status(401).json({ success: false, message: 'Invalid email or password' });
     }
 
     res.json({
       success: true,
-      token: generateToken(user._id),
-      user: userResponse(user),
+      token: generateToken(user.id),
+      user: User.toApi(user),
     });
   } catch (err) {
     next(err);
@@ -69,5 +63,5 @@ exports.login = async (req, res, next) => {
 };
 
 exports.getMe = async (req, res) => {
-  res.json({ success: true, user: userResponse(req.user) });
+  res.json({ success: true, user: User.toApi(req.user) });
 };

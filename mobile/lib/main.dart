@@ -1,66 +1,84 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
-void main() {
-  runApp(const MyApp());
+import 'core/network/api_client.dart';
+import 'core/theme/app_theme.dart';
+import 'data/datasources/local/item_local_datasource.dart';
+import 'data/datasources/local/session_storage.dart';
+import 'data/datasources/remote/auth_remote_datasource.dart';
+import 'data/datasources/remote/item_remote_datasource.dart';
+import 'data/repositories/auth_repository.dart';
+import 'data/repositories/item_repository.dart';
+import 'services/connectivity_service.dart';
+import 'viewmodels/auth_viewmodel.dart';
+import 'viewmodels/item_viewmodel.dart';
+import 'views/screens/home_shell.dart';
+import 'views/screens/login_screen.dart';
+import 'views/screens/splash_screen.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await ItemLocalDataSource.init(); 
+
+  final apiClient = ApiClient();
+  final authRepository = AuthRepository(
+    AuthRemoteDataSource(apiClient),
+    SessionStorage(),
+    apiClient,
+  );
+  final itemRepository = ItemRepository(
+    ItemRemoteDataSource(apiClient),
+    ItemLocalDataSource(),
+  );
+  final connectivity = ConnectivityService();
+  final authViewModel = AuthViewModel(authRepository);
+  final itemViewModel = ItemViewModel(itemRepository, connectivity);
+
+  apiClient.onUnauthorized = () {
+    authViewModel.logout(sessionExpired: true);
+  };
+
+  authViewModel.restoreSession();
+
+  runApp(
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider.value(value: connectivity),
+        ChangeNotifierProvider.value(value: authViewModel),
+        ChangeNotifierProvider.value(value: itemViewModel),
+      ],
+      child: const PantryPalApp(),
+    ),
+  );
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class PantryPalApp extends StatelessWidget {
+  const PantryPalApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      title: 'PantryPal',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.light,
+      home: const AuthGate(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  final String title;
-
-  @override
-  State<MyHomePage> createState() => _MyHomePageState();
-}
-
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
-
-  void _incrementCounter() {
-    setState(() {
-      _counter++;
-    });
-  }
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        title: Text(widget.title),
-      ),
-      body: Center(
-        child: Column(
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
-        ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
-      ),
-    );
+    final status = context.watch<AuthViewModel>().status;
+    switch (status) {
+      case AuthStatus.unknown:
+        return const SplashScreen();
+      case AuthStatus.authenticated:
+        return const HomeShell();
+      case AuthStatus.unauthenticated:
+        return const LoginScreen();
+    }
   }
 }
